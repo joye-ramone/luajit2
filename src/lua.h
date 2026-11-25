@@ -258,6 +258,15 @@ typedef struct lua_GCStats {
   unsigned int max_batch_steps;
   int max_batch_state;			/* GC state at the start of the longest run. */
   int start_state, end_state;		/* 0 pause, 1 propagate, 2 atomic, 3 sweepstring, 4 sweep, 5 finalize. */
+  /* Largest single step by its cost estimate (bytes traversed while
+  ** propagating; no clock read per step). */
+  unsigned long long max_step_cost;
+  const void *max_step_obj;		/* Object it traversed (as tostring shows it), NULL if none. */
+  const char *max_step_type;		/* "table", "function", "proto", "thread", "trace" or NULL. */
+  unsigned int max_step_entries;	/* Table: array + hash slots; thread: stack slots. */
+  int max_step_state;
+  /* Work in the longest run of steps (max_batch_*). */
+  unsigned long long max_batch_cost;	/* Sum of the step cost estimates. */
 } lua_GCStats;
 
 LUA_API const lua_GCStats *(lua_gcstats) (lua_State *L);

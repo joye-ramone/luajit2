@@ -74,6 +74,15 @@ static uint64_t gc_time_ns(void)
 #define GCSWEEPCOST	10
 #define GCFINALIZECOST	100
 
+/* OGSR: the sweep never shrinks the string table. The shrink rehashes every
+** string in one step (3-16 ms after a burst of unique strings, once per cycle
+** while it halves); a kept table costs 8 bytes per slot and sweepstring steps
+** over empty chains. Set to 1 for upstream behaviour.
+*/
+#ifndef LJ_OGSR_STRTAB_SHRINK
+#define LJ_OGSR_STRTAB_SHRINK	0
+#endif
+
 /* Macros to set GCobj colors and flags. */
 #define white2gray(x)		((x)->gch.marked &= (uint8_t)~LJ_GC_WHITES)
 #define gray2black(x)		((x)->gch.marked |= LJ_GC_BLACK)
@@ -836,8 +845,10 @@ static size_t gc_onestep(lua_State *L)
     lj_assertG(old >= g->gc.total, "sweep increased memory");
     g->gc.estimate -= old - g->gc.total;
     if (gcref(*mref(g->gc.sweep, GCRef)) == NULL) {
+#if LJ_OGSR_STRTAB_SHRINK  /* OGSR: off, see the define. */
       if (g->str.num <= (g->str.mask >> 2) && g->str.mask > LJ_MIN_STRTAB*2-1)
 	lj_str_resize(L, g->str.mask >> 1);  /* Shrink string table. */
+#endif
       if (gcref(g->gc.mmudata)) {  /* Need any finalizations? */
 	g->gc.state = GCSfinalize;
       } else {  /* Otherwise skip this phase to help the JIT. */
@@ -934,6 +945,45 @@ int LJ_FASTCALL lj_gc_step_jit(global_State *g, MSize steps)
 ** Doesn't start a new cycle after finishing one. Fills g->gc.stats.
 ** Returns 1 if a GC cycle finished, 0 otherwise.
 */
+/* Note the largest single step: o is the gray object it propagated, or NULL. */
+static void gc_note_step(lua_GCStats *st, GCobj *o, size_t c, int state)
+{
+  st->max_step_cost = c;
+  st->max_step_state = state;
+  st->max_step_obj = o;
+  st->max_step_type = NULL;
+  st->max_step_entries = 0;
+  if (o == NULL)
+    return;
+  switch (o->gch.gct) {
+  case ~LJ_TTAB: {
+    GCtab *t = gco2tab(o);
+    st->max_step_type = "table";
+    st->max_step_entries = t->asize + (t->hmask ? t->hmask + 1 : 0);
+    break;
+    }
+  case ~LJ_TFUNC: st->max_step_type = "function"; break;
+  case ~LJ_TPROTO: st->max_step_type = "proto"; break;
+  case ~LJ_TTHREAD:
+    st->max_step_type = "thread";
+    st->max_step_entries = gco2th(o)->stacksize;
+    break;
+  default: st->max_step_type = "trace"; break;
+  }
+}
+
+/* Close a run of steps; keeps the longest one. */
+static void gc_note_batch(lua_GCStats *st, uint64_t ns, MSize n, int state,
+			  size_t cost)
+{
+  if (ns > st->max_batch_ns) {
+    st->max_batch_ns = ns;
+    st->max_batch_steps = n;
+    st->max_batch_state = state;
+    st->max_batch_cost = cost;
+  }
+}
+
 int lj_gc_step_timeout(lua_State *L, uint64_t timeout_ns)
 {
   global_State *g = G(L);
@@ -950,8 +1000,10 @@ int lj_gc_step_timeout(lua_State *L, uint64_t timeout_ns)
   for (;;) {
     if (g->gc.state == GCSatomic) {
       uint64_t t = gc_time_ns();
-      if (worked && t + g->gc.atomic_ns > deadline)
-	break;  /* Not enough budget left, defer the atomic phase. */
+      /* Not enough budget left, defer the atomic phase. Its first run in a
+      ** state has no measured duration: always at the start of a call. */
+      if (worked && (g->gc.atomic_ns == 0 || t + g->gc.atomic_ns > deadline))
+	break;
       if (gc_onestep(L) >= (size_t)LJ_MAX_MEM)
 	break;
       now = gc_time_ns();
@@ -964,11 +1016,15 @@ int lj_gc_step_timeout(lua_State *L, uint64_t timeout_ns)
       n = 0;
     } else {
       size_t c;
+      int sstate = g->gc.state;
+      GCobj *o = sstate == GCSpropagate ? gcref(g->gc.gray) : NULL;
       if (g->gc.state == GCSfinalize && gcref(g->gc.mmudata) != NULL)
 	st->finalized++;
       c = gc_onestep(L);
       if (c >= (size_t)LJ_MAX_MEM)
 	break;
+      if (c > st->max_step_cost)
+	gc_note_step(st, o, c, sstate);
       cost += c;
       n++;
       st->steps++;
@@ -982,11 +1038,7 @@ int lj_gc_step_timeout(lua_State *L, uint64_t timeout_ns)
     /* Finalizers run arbitrary code, so check the clock after each one. */
     if (n >= GCTIMECHECKSTEPS || cost >= GCTIMECHECKCOST || g->gc.state == GCSfinalize) {
       now = gc_time_ns();
-      if (now - batch > st->max_batch_ns) {
-	st->max_batch_ns = now - batch;
-	st->max_batch_steps = n;
-	st->max_batch_state = bstate;
-      }
+      gc_note_batch(st, now - batch, n, bstate, cost);
       batch = now;
       bstate = g->gc.state;
       cost = 0;
@@ -996,11 +1048,8 @@ int lj_gc_step_timeout(lua_State *L, uint64_t timeout_ns)
       break;
   }
   now = gc_time_ns();
-  if (n && now - batch > st->max_batch_ns) {
-    st->max_batch_ns = now - batch;
-    st->max_batch_steps = n;
-    st->max_batch_state = bstate;
-  }
+  if (n)
+    gc_note_batch(st, now - batch, n, bstate, cost);
   st->total_ns = now - start;
   st->end_state = g->gc.state;
   g->vmstate = ostate;

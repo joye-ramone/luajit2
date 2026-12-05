@@ -339,6 +339,9 @@ enum {
   UDTYPE__MAX
 };
 
+/* OGSR: GCudata.unused2 flags. */
+#define LJ_UDFLAG_FREEHOOK	0x01	/* Call the free hook (lua_flagudatafree). */
+
 #define uddata(u)	((void *)((u)+1))
 #define sizeudata(u)	(sizeof(struct GCudata)+(u)->len)
 
@@ -624,6 +627,9 @@ typedef struct GCState {
   uint64_t atomic_ns;	/* Duration of the last atomic phase (timed GC). */
   uint64_t finalized_total;	/* Number of __gc calls (debug stats). */
   lua_GCStats stats;	/* Stats of the last timed GC call. */
+  /* OGSR: free hook of flagged userdata (lua_setudatafreehook). */
+  lua_UdataFreeHook udfreehook;
+  void *udfreedata;
 } GCState;
 
 /* String interning state. */

@@ -1294,6 +1294,38 @@ LUA_API void *lua_newuserdata_nogc(lua_State *L, size_t size)
   return uddata(ud);
 }
 
+/* OGSR: userdata found again by payload pointer (lua.h). */
+LUA_API void lua_setudatafreehook(lua_State *L, lua_UdataFreeHook f,
+                                  void *hook_data)
+{
+  global_State *g = G(L);
+  g->gc.udfreehook = f;
+  g->gc.udfreedata = hook_data;
+}
+
+LUA_API void lua_flagudatafree(lua_State *L, int idx)
+{
+  cTValue *o = index2adr(L, idx);
+  lj_checkapi(tvisudata(o), "stack slot not a userdata");
+  udataV(o)->unused2 |= LJ_UDFLAG_FREEHOOK;
+}
+
+LUA_API int lua_pushudata(lua_State *L, void *payload)
+{
+  GCudata *ud = (GCudata *)payload - 1;
+  GCobj *o = obj2gco(ud);
+  int revived = 0;
+  lj_checkapi(ud->gct == ~LJ_TUDATA && (ud->unused2 & LJ_UDFLAG_FREEHOOK),
+	      "not a flagged userdata");
+  if (isdead(G(L), o)) {  /* Revive it, as lj_str_new does. */
+    flipwhite(o);
+    revived = 1;
+  }
+  setudataV(L, L->top, ud);
+  incr_top(L);
+  return revived;
+}
+
 LUA_API const lua_GCStats *lua_gcstats(lua_State *L)
 {
   return &G(L)->gc.stats;

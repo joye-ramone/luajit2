@@ -279,6 +279,20 @@ LUA_API unsigned long long (lua_gcfinalizedtotal) (lua_State *L);
 typedef void (*lua_UdataVisitor) (void *ctx, void *data, size_t len, const void *mt);
 LUA_API void (lua_gcforeachudata) (lua_State *L, lua_UdataVisitor f, void *ctx);
 
+/* Userdata the host finds again by its payload pointer (a push cache that
+** doesn't keep them alive, like the string table). A flagged userdata
+** calls the state's free hook with its payload when the GC frees it (also
+** in lua_close); lua_pushudata pushes such a userdata, reviving it when
+** the current cycle has already found it dead and the sweep hasn't freed
+** it yet (returns 1 then, else 0). Only for userdata whose metatable and environment live as long
+** as the state (they aren't revived with it). The hook must not call into
+** Lua or allocate from the Lua heap. */
+typedef void (*lua_UdataFreeHook) (void *hook_data, void *payload);
+LUA_API void (lua_setudatafreehook) (lua_State *L, lua_UdataFreeHook f,
+                                     void *hook_data);
+LUA_API void (lua_flagudatafree) (lua_State *L, int idx);
+LUA_API int (lua_pushudata) (lua_State *L, void *payload);
+
 /* -- End of OGSR extensions ----------------------------------------------- */
 
 

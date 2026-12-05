@@ -18,6 +18,7 @@ GCudata *lj_udata_new(lua_State *L, MSize sz, GCtab *env)
   newwhite(g, ud);  /* Not finalized. */
   ud->gct = ~LJ_TUDATA;
   ud->udtype = UDTYPE_USERDATA;
+  ud->unused2 = 0;  /* OGSR: flags (LJ_UDFLAG_*), the allocator doesn't zero. */
   ud->len = sz;
   /* NOBARRIER: The GCudata is new (marked white). */
   setgcrefnull(ud->metatable);
@@ -45,6 +46,9 @@ GCudata *lj_udata_new_nogc(lua_State *L, MSize sz, GCtab *env)
 
 void LJ_FASTCALL lj_udata_free(global_State *g, GCudata *ud)
 {
+  /* OGSR: tell the host before the memory goes (lua_flagudatafree). */
+  if (LJ_UNLIKELY(ud->unused2 & LJ_UDFLAG_FREEHOOK) && g->gc.udfreehook)
+    g->gc.udfreehook(g->gc.udfreedata, uddata(ud));
   lj_mem_free(g, ud, sizeudata(ud));
 }
 

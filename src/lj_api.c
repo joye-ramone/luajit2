@@ -1307,6 +1307,8 @@ LUA_API void lua_flagudatafree(lua_State *L, int idx)
 {
   cTValue *o = index2adr(L, idx);
   lj_checkapi(tvisudata(o), "stack slot not a userdata");
+  /* Only for userdata made by lua_newuserdata_nogc (lua.h): one with a
+  ** finalizer would stay found by lua_pushudata after its __gc ran. */
   udataV(o)->unused2 |= LJ_UDFLAG_FREEHOOK;
 }
 
@@ -1324,6 +1326,83 @@ LUA_API int lua_pushudata(lua_State *L, void *payload)
   setudataV(L, L->top, ud);
   incr_top(L);
   return revived;
+}
+
+/* OGSR: pin list (lua.h, lj_gc.c). */
+LUA_API int lua_pin(lua_State *L)
+{
+  global_State *g = G(L);
+  TValue *pins;
+  MSize ref;
+  lj_checkapi_slot(1);
+  if (tvisnil(L->top-1)) {  /* As luaL_ref: nil gets no slot. */
+    L->top--;
+    return -1;  /* LUA_REFNIL */
+  }
+  if (g->gc.pinfree) {
+    ref = g->gc.pinfree;
+    pins = mref(g->gc.pins, TValue);
+    g->gc.pinfree = (MSize)numV(&pins[ref]);
+  } else {
+    if (g->gc.pintop == 0) g->gc.pintop = 1;  /* Slot 0 stays unused. */
+    if (g->gc.pintop >= g->gc.pinsize) {
+      MSize nsz = g->gc.pinsize ? g->gc.pinsize*2 : 1024;
+      lj_checkapi(nsz > g->gc.pinsize && nsz <= 0x7fffffff, "too many pins");
+      setmref(g->gc.pins, lj_mem_realloc(L, mref(g->gc.pins, void),
+	(GCSize)g->gc.pinsize*sizeof(TValue), (GCSize)nsz*sizeof(TValue)));
+      g->gc.pinsize = nsz;
+    }
+    pins = mref(g->gc.pins, TValue);
+    ref = g->gc.pintop++;
+  }
+  copyTV(L, &pins[ref], L->top-1);
+  L->top--;
+  g->gc.pincount++;
+  lj_gc_pinbarrier(g, &pins[ref]);
+  return (int)ref;
+}
+
+LUA_API void lua_unpin(lua_State *L, int ref)
+{
+  global_State *g = G(L);
+  TValue *pins = mref(g->gc.pins, TValue);
+  lj_checkapi(ref <= 0 || (MSize)ref < g->gc.pintop, "bad pin");
+  if (ref <= 0 || (MSize)ref >= g->gc.pintop) return;  /* Checked in release too. */
+  setnumV(&pins[ref], (lua_Number)g->gc.pinfree);
+  g->gc.pinfree = (MSize)ref;
+  g->gc.pincount--;
+}
+
+LUA_API void lua_getpin(lua_State *L, int ref)
+{
+  global_State *g = G(L);
+  lj_checkapi(ref <= 0 || (MSize)ref < g->gc.pintop, "bad pin");
+  if (ref > 0 && (MSize)ref < g->gc.pintop) {  /* Checked in release too. */
+    copyTV(L, L->top, &mref(g->gc.pins, TValue)[ref]);
+  } else {
+    setnilV(L->top);
+  }
+  incr_top(L);
+}
+
+LUA_API void lua_setpin(lua_State *L, int ref)
+{
+  global_State *g = G(L);
+  TValue *pins = mref(g->gc.pins, TValue);
+  lj_checkapi_slot(1);
+  lj_checkapi(ref > 0 && (MSize)ref < g->gc.pintop, "bad pin");
+  if (ref <= 0 || (MSize)ref >= g->gc.pintop) {  /* No slot (LUA_REFNIL): drop the value, never write outside. */
+    L->top--;
+    return;
+  }
+  copyTV(L, &pins[ref], L->top-1);
+  L->top--;
+  lj_gc_pinbarrier(g, &pins[ref]);
+}
+
+LUA_API int lua_pincount(lua_State *L)
+{
+  return (int)G(L)->gc.pincount;
 }
 
 LUA_API const lua_GCStats *lua_gcstats(lua_State *L)

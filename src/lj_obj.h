@@ -630,6 +630,13 @@ typedef struct GCState {
   /* OGSR: free hook of flagged userdata (lua_setudatafreehook). */
   lua_UdataFreeHook udfreehook;
   void *udfreedata;
+  /* OGSR: pin list (lua_pin), host references outside the registry. */
+  MRef pins;		/* TValue array, slot 0 unused; a free slot holds the next free one as a number. */
+  MSize pinsize;	/* Slots allocated. */
+  MSize pintop;		/* Highest slot used + 1 (1 when empty). */
+  MSize pinfree;	/* First free slot below pintop, 0 if none. */
+  MSize pinmark;	/* Marking cursor of the current cycle: slots below it are marked. */
+  MSize pincount;	/* Pins in use. */
 } GCState;
 
 /* String interning state. */

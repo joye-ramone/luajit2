@@ -149,6 +149,31 @@ static void gc_mark_gcroot(global_State *g)
 
 static void gc_udscan_start(global_State *g);  /* OGSR: userdata pre-scan. */
 
+/* OGSR: pin list (lua_pin). The pins are GC roots outside the registry: a
+** table written on every ref / unref goes back on grayagain by the write
+** barrier and the atomic phase traverses all of it again, every cycle. The
+** pins are marked in chunks while propagating (pinmark is the cursor), so no
+** step traverses all of them and the atomic phase only finishes the cursor
+** (nothing after a normal propagate phase). A pin set while the GC marks is
+** marked at once (lj_gc_pinbarrier). */
+#define GCPINCHUNK	256
+
+static void gc_mark_pins(global_State *g, MSize n)
+{
+  TValue *pins = mref(g->gc.pins, TValue);
+  MSize i = g->gc.pinmark, e = g->gc.pintop;
+  if (e - i > n) e = i + n;
+  for (; i < e; i++)
+    gc_marktv(g, &pins[i]);
+  g->gc.pinmark = i;
+}
+
+void lj_gc_pinbarrier(global_State *g, TValue *tv)
+{
+  if (g->gc.state == GCSpropagate || g->gc.state == GCSatomic)
+    gc_marktv(g, tv);
+}
+
 /* Start a GC cycle and mark the root set. */
 static void gc_mark_start(global_State *g)
 {
@@ -160,6 +185,7 @@ static void gc_mark_start(global_State *g)
   gc_markobj(g, vmthread(g));
   gc_marktv(g, &g->registrytv);
   gc_mark_gcroot(g);
+  g->gc.pinmark = 1;  /* OGSR: pins are marked while propagating. */
   gc_udscan_start(g);  /* OGSR: userdata pre-scan. */
   g->gc.state = GCSpropagate;
 }
@@ -203,7 +229,12 @@ static void gc_mark_mmudata(global_State *g)
 ** e.g. luabind instances must be finalized before their class_rep). The main
 ** list is newest first, the side list keeps the order of the moved userdata,
 ** and it's spliced back at the end of the main list: everything left on the
-** main list is either newer (created during the cycle) or dead.
+** main list is newer (created during the cycle), dead, or (rare) white at the
+** scan and marked later in the atomic phase (a write barrier, a pin set while
+** marking): such a resurrected userdata now comes before the newer moved ones.
+** Objects that live for the whole state (luabind class_reps) are marked before
+** the scan starts, so they never move ahead of objects that depend on them.
+** A scan stopped part way splices back at its cursor (gc_udscan_rejoin).
 */
 #define GCUDSCANMAX	64	/* Max. userdata pre-scanned per step. */
 
@@ -232,6 +263,22 @@ static void gc_udscan_rejoin_at(global_State *g, GCRef *endp)
 static void gc_udscan_rejoin(global_State *g)
 {
   GCRef *p = &mainthread(g)->nextgc;
+  if (gcref(g->gc.udscanned) && !g->gc.udscandone) {
+    /* The scan stopped part way (full GC, lua_close, heap walk): the side
+    ** list goes back at the cursor, in front of the older userdata the scan
+    ** hasn't reached. Appended at the end it came after them, and lua_close
+    ** finalized old objects (a luabind class_rep) before newer ones that
+    ** depend on them. Only the scanned whites left in place come before the
+    ** side list now (see the order note above).
+    */
+    GCRef *cur = mref(g->gc.udscan, GCRef);
+    setgcrefr(gcref(g->gc.udscannedtail)->gch.nextgc, *cur);
+    setgcrefr(*cur, g->gc.udscanned);
+    setgcrefnull(g->gc.udscanned);
+    setgcrefnull(g->gc.udscannedtail);
+    g->gc.udscandone = 1;
+    return;
+  }
   if (gcref(g->gc.udscanned)) {
     GCobj *o;
     while ((o = gcref(*p)) != NULL)  /* Find the end of the main list. */
@@ -746,6 +793,7 @@ void lj_gc_finalize_cdata(lua_State *L)
 void lj_gc_freeall(global_State *g)
 {
   MSize i;
+  gc_udscan_rejoin(g);  /* OGSR: a finalizer of lua_close may have run a GC step that pre-scanned some. */
   /* Free everything, except super-fixed objects (the main thread). */
   g->gc.currentwhite = LJ_GC_WHITES | LJ_GC_SFIXED;
   gc_fullsweep(g, &g->gc.root);
@@ -780,6 +828,7 @@ static void atomic(global_State *g, lua_State *L)
 #endif
   gc_traverse_curtrace(g);  /* Traverse current trace. */
   gc_mark_gcroot(g);  /* Mark GC roots (again). */
+  gc_mark_pins(g, ~(MSize)0);  /* OGSR: pins left (none after a normal propagate phase). */
   gc_propagate_gray(g);  /* Propagate all of the above. */
   gc_stat_lap(atomic_roots_ns);  /* OGSR: stats. */
 
@@ -817,6 +866,10 @@ static size_t gc_onestep(lua_State *L)
   case GCSpropagate:
     if (gcref(g->gc.gray) != NULL)
       return propagatemark(g);  /* Propagate one gray object. */
+    if (g->gc.pinmark < g->gc.pintop) {  /* OGSR: mark the next chunk of pins. */
+      gc_mark_pins(g, GCPINCHUNK);
+      return GCPINCHUNK*sizeof(TValue);
+    }
     if (!g->gc.udscandone) {  /* OGSR: pre-scan userdata for the atomic phase. */
       gc_udscan_step(g);
       return GCUDSCANMAX*GCSWEEPCOST;

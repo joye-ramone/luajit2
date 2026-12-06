@@ -225,6 +225,8 @@ static void close_state(lua_State *L)
 #endif
   lj_str_freetab(g);
   lj_buf_free(g, &g->tmpbuf);
+  if (mref(g->gc.pins, TValue))  /* OGSR: pin list. */
+    lj_mem_freevec(g, mref(g->gc.pins, TValue), g->gc.pinsize, TValue);
   lj_mem_freevec(g, tvref(L->stack), L->stacksize, TValue);
 #if LJ_64
   if (mref(g->gc.lightudseg, uint32_t)) {

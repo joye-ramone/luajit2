@@ -32,6 +32,9 @@ GCudata *lj_udata_new(lua_State *L, MSize sz, GCtab *env)
 /* OGSR: userdata whose __gc is never called (lua_newuserdata_nogc). It's
 ** moved to the main GC list, so the atomic phase doesn't walk it when
 ** separating userdata to be finalized, and it's simply freed by the sweep.
+** Not flagged finalized: only the userdata list is ever walked for __gc, and
+** the flag made weak-value tables drop it while it was still alive
+** (gc_mayclear drops finalized userdata from values).
 */
 GCudata *lj_udata_new_nogc(lua_State *L, MSize sz, GCtab *env)
 {
@@ -40,7 +43,6 @@ GCudata *lj_udata_new_nogc(lua_State *L, MSize sz, GCtab *env)
   setgcrefr(mainthread(g)->nextgc, ud->nextgc);  /* Unchain from the userdata list, it's the head. */
   setgcrefr(ud->nextgc, g->gc.root);  /* Chain to the main GC list, like any other new object. */
   setgcref(g->gc.root, obj2gco(ud));
-  markfinalized(obj2gco(ud));  /* Never finalize it. */
   return ud;
 }
 

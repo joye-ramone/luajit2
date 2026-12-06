@@ -285,13 +285,30 @@ LUA_API void (lua_gcforeachudata) (lua_State *L, lua_UdataVisitor f, void *ctx);
 ** in lua_close); lua_pushudata pushes such a userdata, reviving it when
 ** the current cycle has already found it dead and the sweep hasn't freed
 ** it yet (returns 1 then, else 0). Only for userdata whose metatable and environment live as long
-** as the state (they aren't revived with it). The hook must not call into
-** Lua or allocate from the Lua heap. */
+** as the state (they aren't revived with it), and only for userdata made by
+** lua_newuserdata_nogc: one with a finalizer would stay found after its __gc
+** ran. The hook must not call into Lua or allocate from the Lua heap. */
 typedef void (*lua_UdataFreeHook) (void *hook_data, void *payload);
 LUA_API void (lua_setudatafreehook) (lua_State *L, lua_UdataFreeHook f,
                                      void *hook_data);
 LUA_API void (lua_flagudatafree) (lua_State *L, int idx);
 LUA_API int (lua_pushudata) (lua_State *L, void *payload);
+
+/* Pin list: host references outside the registry, the same contract as
+** luaL_ref / luaL_unref / lua_rawgeti on LUA_REGISTRYINDEX. A table written
+** on every ref and unref goes back to the atomic phase by the write barrier,
+** which traverses all of it again every cycle; the pins are GC roots marked in
+** chunks while the GC propagates, never in the atomic phase as a whole.
+** lua_pin pops the value and returns its pin (> 0), or LUA_REFNIL (-1) for
+** nil; lua_unpin frees a pin (<= 0 is ignored); lua_getpin pushes the value
+** (nil for a pin <= 0); lua_setpin pops a value into a pin in use. Pins are
+** numbers of their own, not registry slots. */
+#define LUA_OGSR_PINS	1
+LUA_API int (lua_pin) (lua_State *L);
+LUA_API void (lua_unpin) (lua_State *L, int ref);
+LUA_API void (lua_getpin) (lua_State *L, int ref);
+LUA_API void (lua_setpin) (lua_State *L, int ref);
+LUA_API int (lua_pincount) (lua_State *L);
 
 /* -- End of OGSR extensions ----------------------------------------------- */
 

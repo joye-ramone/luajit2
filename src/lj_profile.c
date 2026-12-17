@@ -163,6 +163,23 @@ void LJ_FASTCALL lj_profile_interpreter(lua_State *L)
   profile_unlock(ps);
 }
 
+/* OGSR: the VM thread changes hookmask without the profile lock (hook_vmevent,
+** hook_entergc, hook_restore). A plain read-modify-write in the timer thread or
+** luaJIT_profile_request() could write back an old mask and drop HOOK_VMEVENT
+** or HOOK_GC in the middle of an event handler or a finalizer: traces were then
+** recorded inside them and the JIT state got corrupted. The atomic OR keeps the
+** VM's bits. The VM may still drop HOOK_PROFILE: that only loses a sample.
+*/
+#if LJ_PROFILE_WTHREAD
+#define profile_sethook(g) \
+  ((void)_InterlockedOr8((volatile char *)&(g)->hookmask, (char)HOOK_PROFILE))
+#elif LJ_PROFILE_PTHREAD
+#define profile_sethook(g) \
+  ((void)__sync_fetch_and_or(&(g)->hookmask, (uint8_t)HOOK_PROFILE))
+#else  /* A signal handler runs on the VM thread. */
+#define profile_sethook(g)	((void)((g)->hookmask |= HOOK_PROFILE))
+#endif
+
 /* Trigger profile hook. Asynchronous call from OS-specific profile timer. */
 static void profile_trigger(ProfileState *ps)
 {
@@ -177,7 +194,7 @@ static void profile_trigger(ProfileState *ps)
 		  st == ~LJ_VMST_INTERP ? 'I' :
 		  st == ~LJ_VMST_C ? 'C' :
 		  st == ~LJ_VMST_GC ? 'G' : 'J';
-    g->hookmask = (mask | HOOK_PROFILE);
+    profile_sethook(g);
     lj_dispatch_update(g, 1);
   }
   profile_unlock(ps);
